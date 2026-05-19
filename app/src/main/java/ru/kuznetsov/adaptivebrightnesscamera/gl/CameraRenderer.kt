@@ -50,6 +50,19 @@ class CameraRenderer(private val context: Context) : GLSurfaceView.Renderer {
     // Filled by SurfaceTexture.getTransformMatrix() and uploaded each frame.
     private val oesMatrix = FloatArray(16)
 
+    // ── Aspect-ratio / center-crop ────────────────────────────────────────────
+    // Set once from the main thread via updateCropParams(); read every GL frame.
+    // A scale > 1 expands the NDC quad past ±1 so the viewport clips it, which
+    // naturally selects the central sub-region of the camera texture (no stretch).
+    @Volatile private var cropScaleX = 1f
+    @Volatile private var cropScaleY = 1f
+
+    private var viewWidth = 0
+    private var viewHeight = 0
+    private var camBufWidth = 1920
+    private var camBufHeight = 1080
+    private var camSensorRotation = 90   // degrees; updated by updateCropParams()
+
     // ── FPS tracking ──────────────────────────────────────────────────────────
     private var frameCount = 0
     private var fpsWindowStart = System.nanoTime()
@@ -90,6 +103,59 @@ class CameraRenderer(private val context: Context) : GLSurfaceView.Renderer {
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES30.glViewport(0, 0, width, height)
+        viewWidth = width
+        viewHeight = height
+        recomputeCrop()
+    }
+
+    /**
+     * Called from the main thread once CameraX reports the negotiated buffer
+     * size and the camera sensor's physical rotation offset.
+     * Safe to call before [onSurfaceChanged] — crop is recalculated again there.
+     */
+    fun updateCropParams(bufferWidth: Int, bufferHeight: Int, sensorRotationDegrees: Int) {
+        camBufWidth = bufferWidth
+        camBufHeight = bufferHeight
+        camSensorRotation = sensorRotationDegrees
+        recomputeCrop()
+    }
+
+    /**
+     * Computes the center-crop NDC scale factors.
+     *
+     * The camera sensor is physically rotated 90° on nearly all Android phones,
+     * so a landscape buffer (e.g. 1920×1080) is displayed in portrait orientation
+     * (1080 wide × 1920 tall) after the OES transform matrix is applied.
+     * On a tall display such as the S24+ (≈19.3:9), the camera's 16:9 image
+     * would otherwise be stretched vertically to fill the screen.
+     *
+     * Fix: expand the NDC quad in the horizontal direction so its on-screen
+     * footprint exceeds the viewport width.  The rasterizer clips at ±1, and
+     * the interpolated UV picks only the central 82.9 % of the camera image —
+     * identical to how PreviewView's FILL_CENTER mode works, but on the GPU.
+     */
+    private fun recomputeCrop() {
+        if (viewWidth == 0 || viewHeight == 0) return
+
+        // Effective portrait dimensions after the sensor rotation is applied.
+        val (effW, effH) = if (camSensorRotation == 90 || camSensorRotation == 270) {
+            camBufHeight.toFloat() to camBufWidth.toFloat()   // landscape buf → portrait display
+        } else {
+            camBufWidth.toFloat() to camBufHeight.toFloat()
+        }
+
+        val camAR  = effW / effH                          // e.g. 1080/1920 = 0.5625
+        val dispAR = viewWidth.toFloat() / viewHeight     // e.g. 1440/3088 = 0.466 on S24+
+
+        if (dispAR < camAR) {
+            // Display is narrower than the camera image → crop left/right
+            cropScaleX = camAR / dispAR     // > 1, expands quad horizontally
+            cropScaleY = 1f
+        } else {
+            // Display is wider than the camera image → crop top/bottom
+            cropScaleX = 1f
+            cropScaleY = dispAR / camAR     // > 1, expands quad vertically
+        }
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -108,6 +174,7 @@ class CameraRenderer(private val context: Context) : GLSurfaceView.Renderer {
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
         sh.setUniform1i("uTexture", 0)
         sh.setUniform1f("uBrightnessGain", brightnessGain)
+        sh.setUniform2f("uCropScale", cropScaleX, cropScaleY)
         sh.setUniformMatrix4fv("uTransformMatrix", oesMatrix)
 
         GLES30.glBindVertexArray(vaoId)

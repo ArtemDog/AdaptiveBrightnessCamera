@@ -35,6 +35,9 @@ class ShaderProgram(vertexSource: String, fragmentSource: String) {
     fun setUniform1f(name: String, value: Float) =
         GLES30.glUniform1f(uniformLoc(name), value)
 
+    fun setUniform2f(name: String, x: Float, y: Float) =
+        GLES30.glUniform2f(uniformLoc(name), x, y)
+
     fun setUniformMatrix4fv(name: String, matrix: FloatArray) =
         GLES30.glUniformMatrix4fv(uniformLoc(name), 1, false, matrix, 0)
 

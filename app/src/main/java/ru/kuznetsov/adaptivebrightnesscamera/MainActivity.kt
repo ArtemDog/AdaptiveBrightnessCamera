@@ -117,11 +117,18 @@ class MainActivity : AppCompatActivity() {
             // Suspend until the GL thread has created the OES SurfaceTexture.
             val surfaceTexture = surfaceTextureReady.await()
 
-            cameraManager.bindToSurface(surfaceTexture) { gain ->
-                // onGainReady runs on the ImageAnalysis executor; writing a
-                // @Volatile field is safe and immediately visible to the GL thread.
-                binding.glSurfaceView.brightnessGain = gain
-            }
+            cameraManager.bindToSurface(
+                surfaceTexture,
+                onGainReady = { gain ->
+                    // Runs on the ImageAnalysis executor; @Volatile write is
+                    // immediately visible to the GL thread with no lock needed.
+                    binding.glSurfaceView.brightnessGain = gain
+                },
+                onCameraReady = { bufW, bufH, sensorRotation ->
+                    // Runs on the camera thread; updateCropParams is thread-safe.
+                    binding.glSurfaceView.renderer.updateCropParams(bufW, bufH, sensorRotation)
+                },
+            )
         }
     }
 
